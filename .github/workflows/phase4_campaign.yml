@@ -1,0 +1,60 @@
+name: Cicada LP2 Phase 4 Collision-Retry Campaign
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_offset:
+        description: "Max offset into prime/totient/OEIS/Fib streams"
+        required: false
+        default: "2000"
+  push:
+    branches: [ main ]
+    paths:
+      - "attacks/phase4_collision_retry.py"
+      - ".github/workflows/phase4_campaign.yml"
+
+jobs:
+  phase4_retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch repository tarball (SHA-256 repo compatible)
+        run: |
+          curl -fsSL https://codeload.github.com/shanunid/Cicada/tar.gz/refs/heads/main | tar -xz --strip-components=1
+
+      - name: Show runner specs
+        run: |
+          echo "CPUs: $(nproc)"
+          free -h
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install --no-cache-dir numpy scipy
+
+      - name: Run ALL unit tests (Phases 1-4)
+        run: python -m unittest discover -s tests -v
+
+      - name: Fetch verified corpora for English bigram model
+        run: python -u fetch_ancient_corpora.py
+
+      - name: Run Phase 4 Collision-Retry Viterbi Campaign (4 vCPU)
+        run: |
+          python -u -m attacks.phase4_collision_retry \
+            --max-offset "${{ github.event.inputs.max_offset || '2000' }}" \
+            --workers 0
+
+      - name: Show Phase 4 results
+        run: cat reports/phase4_retry_results.md
+
+      - name: Upload Phase 4 reports artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase4-reports
+          path: |
+            reports/phase4_retry_results.md
+            reports/phase4_retry_ledger.json
