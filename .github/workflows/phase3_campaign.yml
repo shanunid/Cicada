@@ -1,0 +1,62 @@
+name: Cicada LP2 Phase 3 Campaign
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed_max:
+        description: "Max sequential PRNG seed to scan"
+        required: false
+        default: "100000"
+      beam_width:
+        description: "Skip-aware beam decoder width"
+        required: false
+        default: "128"
+  push:
+    branches: [ main ]
+
+jobs:
+  phase3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show runner specs
+        run: |
+          echo "CPUs: $(nproc)"
+          free -h
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install --no-cache-dir numpy scipy
+
+      - name: Run unit tests & planted positive controls
+        run: python -m unittest discover -s tests -v
+
+      - name: Fetch and verify public-domain corpora
+        run: python -u fetch_ancient_corpora.py
+
+      - name: Run Phase 3 LP2 Engine Campaign (full runner CPU)
+        run: |
+          python -u run_phase3_campaign.py \
+            --seed-max "${{ github.event.inputs.seed_max || '100000' }}" \
+            --beam-width "${{ github.event.inputs.beam_width || '128' }}" \
+            --workers 0
+
+      - name: Show summary report
+        run: cat reports/phase3_results.md
+
+      - name: Upload Phase 3 reports artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase3-reports
+          path: |
+            reports/phase3_results.md
+            reports/phase3_ledger.json
+            reports/cicada_engine_dossier.md
