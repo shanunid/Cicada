@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Fetch repository tarball (SHA-256 repo compatible)
+        run: |
+          curl -fsSL https://codeload.github.com/shanunid/Cicada/tar.gz/refs/heads/main | tar -xz --strip-components=1
+          ls -la
 
       - name: Show runner specs
         run: |
