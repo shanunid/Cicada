@@ -1,0 +1,66 @@
+name: Cicada LP2 Phase 5 Lore & Deep Retry Campaign
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_offset:
+        description: "Max offset for collision-retry prime/totient/OEIS/fib scan"
+        required: false
+        default: "8000"
+  push:
+    branches: [ main ]
+    paths:
+      - "attacks/phase5_lore_engines.py"
+      - ".github/workflows/phase5_campaign.yml"
+
+jobs:
+  phase5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch repository tarball (SHA-256 repo compatible)
+        run: |
+          curl -fsSL https://codeload.github.com/shanunid/Cicada/tar.gz/refs/heads/main | tar -xz --strip-components=1
+
+      - name: Show runner specs
+        run: |
+          echo "CPUs: $(nproc)"
+          free -h
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install --no-cache-dir numpy scipy
+
+      - name: Run ALL unit tests (Phases 1-5)
+        run: python -m unittest discover -s tests -v
+
+      - name: Fetch verified corpora for English bigram model
+        run: python -u fetch_ancient_corpora.py
+
+      - name: Run Phase 5 Lore Engines (1231507051321, hash-chains, cookies, q-sweep)
+        run: python -u -m attacks.phase5_lore_engines --workers 0
+
+      - name: Run Phase 4 Collision-Retry (expanded offset + OOS gate)
+        run: python -u -m attacks.phase4_collision_retry --max-offset "${{ github.event.inputs.max_offset || '8000' }}" --workers 0
+
+      - name: Show Phase 5 & Phase 4 summaries
+        run: |
+          cat reports/phase5_results.md
+          echo "---"
+          cat reports/phase4_retry_results.md
+
+      - name: Upload Phase 5 reports artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase5-reports
+          path: |
+            reports/phase5_results.md
+            reports/phase5_ledger.json
+            reports/phase4_retry_results.md
+            reports/phase4_retry_ledger.json
+            reports/cicada_story_points.md

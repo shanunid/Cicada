@@ -270,26 +270,32 @@ def main() -> None:
     all_out = []
     for tag, rng in targets:
         p = [x for x in pages if x["range"] == rng][0]
-        ct = tokenize_runes(p["raw_runes"]).indices[:120]  # 120 runes -> >12 sigma separation under retry!
-        # Empirical null-max baseline for collision-retry Viterbi
+        ct_full = tokenize_runes(p["raw_runes"]).indices
+        ct = ct_full[: min(len(ct_full), 120)]  # 120 runes -> fast screening, then OOS gate on full page!
+        # Separate empirical null-max calibration for litF=False and litF=True (60 trials each!)
         rng_np = np.random.default_rng(42)
-        null_scores = []
-        for _ in range(15):
-            rk = rng_np.integers(0, MOD, size=len(ct) * 2 + 20).tolist()
-            null_scores.append(viterbi_decode_collision_retry(ct, rk, scorer, q=0.80, beam=16)["norm_score"])
-        null_max = round(float(max(null_scores)), 4)
-        null_mean = round(float(np.mean(null_scores)), 4)
+        null_by_lit: dict[bool, float] = {}
+        null_info: dict[str, dict] = {}
+        for lf in (False, True):
+            ns = [
+                viterbi_decode_collision_retry(
+                    ct, rng_np.integers(0, MOD, size=len(ct) * 2 + 20).tolist(),
+                    scorer, q=0.80, literal_f=lf, beam=16,
+                )["norm_score"]
+                for _ in range(60)
+            ]
+            null_by_lit[lf] = round(float(max(ns)), 4)
+            null_info[f"litF={lf}"] = {"mean": round(float(np.mean(ns)), 4), "max": round(float(max(ns)), 4)}
 
-        print(f"\n=== TARGET {tag} (len={len(ct)}) | null_max={null_max} mean={null_mean} ===", flush=True)
-        md.append(f"## Target: `{tag}` (`{rng}`, {len(ct)} rune)")
-        md.append(f"- Ambang acak (`null_max` / `mean`): **`{null_max}`** / `{null_mean}`")
+        print(f"\n=== TARGET {tag} (len={len(ct)}/{len(ct_full)}) | null={null_info} ===", flush=True)
+        md.append(f"## Target: `{tag}` (`{rng}`, {len(ct)}/{len(ct_full)} rune)")
+        md.append(f"- Ambang acak terpisah (60 uji): `litF=False` max=`{null_info['litF=False']['max']}` | `litF=True` max=`{null_info['litF=True']['max']}`")
 
         tasks = []
         for sname, svals in streams.items():
             max_off = args.max_offset if sname in ("primes", "totient_primes", "prime_gaps", "oeis_a194954_no19", "fibonacci", "lucas", "naturals") else min(len(svals), 200)
             offs = list(range(max_off))
             for lit_f in (False, True):
-                # Split across workers
                 if len(offs) >= workers * 4:
                     for w in range(workers):
                         sub = offs[w::workers]
@@ -307,14 +313,31 @@ def main() -> None:
         best_list.sort(key=lambda x: -x["norm_score"])
         dt = time.perf_counter() - t0
         grand_tests += nt_sum
+
+        # Automatic Out-of-Sample Gate on top candidates exceeding separate null_max + 0.25!
+        oos_passes = 0
+        for b in best_list[:10]:
+            nm = null_by_lit[bool(b["lit_f"])]
+            b["beats_null"] = b["norm_score"] > nm + 0.25
+            b["oos_score"] = None
+            b["oos_pass"] = False
+            if b["beats_null"]:
+                svals = streams[b["stream"]]
+                m = len(svals)
+                k_long = [svals[(b["offset"] + i) % m] for i in range(len(ct_full) * 2 + 40)]
+                oos = viterbi_decode_collision_retry(ct_full, k_long, scorer, mode=b["mode"], q=0.80, literal_f=bool(b["lit_f"]), beam=24)
+                b["oos_score"] = oos["norm_score"]
+                b["oos_pass"] = oos["norm_score"] > -3.10
+                if b["oos_pass"]:
+                    oos_passes += 1
+
         top = best_list[0]
-        beats = top["norm_score"] > null_max + 0.35
-        print(f"  [Collision-Retry] tests={nt_sum:,} time={dt:.1f}s best={top['norm_score']} ({top['stream']} off={top['offset']} {top['mode']} litF={top['lit_f']} r={top['retries']} beats={beats})", flush=True)
-        md.append(f"- **Total tes**: `{nt_sum:,}` (`{dt:.1f}s`) | **Terbaik**: `{top['norm_score']}` (`{top['stream']}`, `off={top['offset']}`, `{top['mode']}`, `litF={top['lit_f']}`, `retries={top['retries']}`, **beats_null={beats}**)")
+        print(f"  [Collision-Retry] tests={nt_sum:,} time={dt:.1f}s best={top['norm_score']} ({top['stream']} off={top['offset']} {top['mode']} litF={top['lit_f']} r={top['retries']} oos={top['oos_score']} oos_pass={top['oos_pass']})", flush=True)
+        md.append(f"- **Total tes**: `{nt_sum:,}` (`{dt:.1f}s`) | **`OOS_PASS` hits: `{oos_passes}`**")
         for b in best_list[:3]:
-            md.append(f"  - `{b['norm_score']}` | `{b['stream']}` `off={b['offset']}` `{b['mode']}` `litF={b['lit_f']}` `r={b['retries']}` → `{b['preview']}`")
+            md.append(f"  - `{b['norm_score']}` | `{b['stream']}` `off={b['offset']}` `{b['mode']}` `litF={b['lit_f']}` `r={b['retries']}` `oos={b['oos_score']}` (`pass={b['oos_pass']}`) → `{b['preview']}`")
         md.append("")
-        all_out.append({"target": tag, "null_max": null_max, "null_mean": null_mean, "tests": nt_sum, "top5": best_list[:5]})
+        all_out.append({"target": tag, "null": null_info, "tests": nt_sum, "oos_passes": oos_passes, "top5": best_list[:5]})
 
     md.append(f"**Grand Total Fase 4 (`collision-retry`):** `{grand_tests:,}` pengujian Viterbi.")
     (reports / "phase4_retry_results.md").write_text("\n".join(md) + "\n", encoding="utf-8")
